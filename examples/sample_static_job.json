@@ -1,0 +1,27 @@
+{
+  "input": "./raw_2k_sheet_2x2.png",
+  "idle_sheet": "./canonical_tier128_idle.png",
+  "out_dir": "./out_static_keyframes",
+  "grid": "2x2",
+  "bg_mode": "chroma_green",
+  "garment_profile": "cool_garment",
+  "col": 0,
+  "min_height": 124,
+  "max_height": 130,
+  "target_height": 128,
+  "run_audit": true,
+  "cells": [
+    {
+      "cell_index": 0,
+      "id": "stance_S",
+      "direction": "S",
+      "frame_kind": "startup"
+    },
+    {
+      "cell_index": 1,
+      "id": "stance_N",
+      "direction": "N",
+      "frame_kind": "startup"
+    }
+  ]
+}

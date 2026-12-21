@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hd2d-art-pipeline"
+version = "1.0.0"
+description = "Open-source HD-2D game art production rules, deterministic post-processing, normal baking, Blender mannequin guides, video-to-sprite compilation, 3D GLB optimization, and QA Agent Skill."
+readme = "README.md"
+license = "LicenseRef-MITNC-1.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = [
+  "numpy>=1.24",
+  "Pillow>=10.0",
+]
+
+[project.optional-dependencies]
+cv = ["opencv-python-headless>=4.8"]
+video = ["scipy>=1.10", "opencv-python-headless>=4.8"]
+gemini = ["google-genai>=1.0"]
+all = [
+  "opencv-python-headless>=4.8",
+  "scipy>=1.10",
+  "google-genai>=1.0",
+]
+dev = [
+  "pytest>=8.0",
+  "opencv-python-headless>=4.8",
+  "scipy>=1.10",
+]
+
+[tool.setuptools]
+packages = []

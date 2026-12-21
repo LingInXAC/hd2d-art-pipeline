@@ -1,0 +1,8 @@
+[
+  {
+    "id": "sheet_01_potions_2x2",
+    "batch": 1,
+    "prompt": "Four RPG glass potion flasks in crisp HD-2D pixel art: red healing vial, blue mana bottle, amber antidote gourd, emerald stamina elixir",
+    "keys_tl_tr_bl_br": ["potion_hp", "potion_mp", "potion_antidote", "potion_stamina"]
+  }
+]

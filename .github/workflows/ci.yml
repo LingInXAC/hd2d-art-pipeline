@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  offline-tests:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.11", "3.12"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Run CLI doctor & help smoke checks
+        run: |
+          python -B skills/hd2d-art-pipeline/scripts/hd2d_art.py doctor
+          python -B skills/hd2d-art-pipeline/scripts/hd2d_art.py --help
+
+      - name: Run full offline unit test & hygiene suite
+        run: python -B skills/hd2d-art-pipeline/tests/run_all.py
+
+  node-glb-syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Verify Node GLB slimmer CLI syntax & --help
+        run: |
+          node --check skills/hd2d-art-pipeline/scripts/glb/slim_highpoly_glb.mjs
+          node skills/hd2d-art-pipeline/scripts/glb/slim_highpoly_glb.mjs --help

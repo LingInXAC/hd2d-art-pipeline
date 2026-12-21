@@ -1,0 +1,24 @@
+{
+  "preset": "turntable",
+  "cell_size": 192,
+  "crop_box": [352, 72, 928, 648],
+  "align_foot_y": 180,
+  "align_center_x": 96,
+  "out_sheet": "./out_turntable_compile/hero_360_8dir_192.png",
+  "out_qa_gif": "./out_turntable_compile/hero_360_8dir_qa.gif",
+  "out_report": "./out_turntable_compile/compile_report.json",
+  "segments": [
+    {
+      "name": "arc_s_to_n",
+      "video_path": "./arc_0_to_180.mp4",
+      "count": 4,
+      "drop_last": true
+    },
+    {
+      "name": "arc_n_to_s",
+      "video_path": "./arc_180_to_360.mp4",
+      "count": 4,
+      "drop_last": true
+    }
+  ]
+}

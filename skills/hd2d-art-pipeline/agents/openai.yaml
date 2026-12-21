@@ -1,0 +1,6 @@
+interface:
+  display_name: "HD-2D Art Pipeline"
+  short_description: "HD-2D 2D/2.5D/3D game art rules, offline cutout/OKLab/normal/GLB/video tools, and deterministic QA."
+  default_prompt: "Use $hd2d-art-pipeline to classify the HD-2D asset category, propose 3 budget tiers before generation, and run offline processing and QA."
+policy:
+  allow_implicit_invocation: true

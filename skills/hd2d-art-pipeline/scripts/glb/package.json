@@ -1,0 +1,14 @@
+{
+  "name": "hd2d-art-pipeline-glb-tools",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Offline UV-preserving and submesh-preserving high-poly GLB meshoptimizer slimmer for HD-2D games.",
+  "license": "SEE LICENSE IN LICENSE",
+  "dependencies": {
+    "@gltf-transform/core": "^4.0.0",
+    "@gltf-transform/extensions": "^4.0.0",
+    "@gltf-transform/functions": "^4.0.0",
+    "meshoptimizer": "^0.21.0"
+  }
+}
