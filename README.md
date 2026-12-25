@@ -28,6 +28,27 @@ flowchart LR
 
 ---
 
+## Headless Blender Mannequin Pose Guides (Visual Showcase)
+
+All images below are rendered directly by `scripts/mannequin/mannequin_guide_driver.py` at `12°` orthographic elevation (**Right Limb = Coral `#F97316`**, **Left Limb = Sky Cyan `#06B6D4`**) to give AI image generators unambiguous 3D volume, silhouette, and limb-depth anchors before painting 2K sprite sheets:
+
+### 1. Decoupled `10 Heads × 8 Bodies × 5 Shapes` + Dual Backdrop (`#00B140` / `#6A359C`)
+Mix head accessories, garments, and body proportions independently — automatically switching between `#00B140` chroma green (default) and `#6A359C` twilight purple (for vivid green outfits), with `veil_gate` verifying unobstructed eye visibility:
+
+![Headless Blender Decoupled Mannequin Presets](docs/assets/mannequin_decoupled_presets.png)
+
+### 2. Dual `1A` Charcoal-Inked Running Guides (`qinggong_c1m` vs. `sprint_a_smooth`)
+Bare-joint articulated guides traced with `1 px` `#232024` charcoal silhouette and limb-overlap (`> 0.08 m` depth delta) contours on a shared ground baseline (dashed line = `y = 180` in `tier_128`, allowing legal airborne float in `152..180` while guaranteeing grounded contact frames):
+
+![Dual 1A Charcoal-Inked Running Mannequins](docs/assets/mannequin_run_1a_comparison.png)
+
+### 3. True 8-Direction Handedness (Zero Mirroring), Weapon Clearance & Etiquette Props
+Compare East (`E`) vs. West (`W`) below: the weapon arm stays physically true to the character's right side rather than horizontally flipping the sprite, while `world_tip_min_z >= 0` guarantees blades never clip below the floor plane:
+
+![True Handedness, Weapon Clearance and Etiquette Props](docs/assets/mannequin_actions_and_handedness.png)
+
+---
+
 ## First-Time Image Generation: How It Works
 
 This Skill is **generator-agnostic by design** — it never locks you into one cloud vendor:
