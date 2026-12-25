@@ -727,6 +727,114 @@ def cutout_multi_bg(
     return rgba
 
 
+def close_narrow_chroma_seams(
+    rgba: np.ndarray,
+    *,
+    max_width: int = 3,
+    max_area: int = 16,
+    head_protect_ratio: float = 0.40,
+    ink_search_radius: int = 24,
+) -> tuple[np.ndarray, list[list[int]]]:
+    """Close narrow enclosed lower-body transparent seams (<=3px wide, <=16px area) with same-frame ink.
+
+    Never modifies the upper head/face protection band (`head_protect_ratio`) and never touches existing
+    opaque foreground pixels. Returns `(repaired_rgba, filled_xy_list)`.
+    """
+    out = np.asarray(rgba, dtype=np.uint8).copy()
+    fg = out[:, :, 3] >= 128
+    ys_fg = np.where(fg)[0]
+    if ys_fg.size == 0:
+        return out, []
+    y_top, y_bot = int(ys_fg.min()), int(ys_fg.max())
+    head_limit = y_top + int(round((y_bot - y_top + 1) * head_protect_ratio))
+
+    bg = (~fg).astype(np.uint8)
+    h, w = bg.shape
+    flood = bg.copy()
+    mask = np.zeros((h + 2, w + 2), dtype=np.uint8)
+    for x in range(w):
+        if flood[0, x] == 1:
+            cv2.floodFill(flood, mask, (x, 0), 2, flags=4)
+        if flood[h - 1, x] == 1:
+            cv2.floodFill(flood, mask, (x, h - 1), 2, flags=4)
+    for y in range(h):
+        if flood[y, 0] == 1:
+            cv2.floodFill(flood, mask, (0, y), 2, flags=4)
+        if flood[y, w - 1] == 1:
+            cv2.floodFill(flood, mask, (w - 1, y), 2, flags=4)
+
+    enclosed = (flood == 1).astype(np.uint8)
+    if not enclosed.any():
+        return out, []
+
+    rgb = out[:, :, :3]
+    luma = 0.299 * rgb[:, :, 0] + 0.587 * rgb[:, :, 1] + 0.114 * rgb[:, :, 2]
+    ink_candidates = fg & (luma <= 60.0)
+    if not ink_candidates.any():
+        ink_candidates = fg & (luma <= 64.0)
+    iy, ix = np.where(ink_candidates)
+
+    n_comp, labels, stats, _ = cv2.connectedComponentsWithStats(enclosed, connectivity=4)
+    filled_xy: list[list[int]] = []
+    for cid in range(1, n_comp):
+        x0, y0, cw, ch, area = (int(stats[cid, k]) for k in range(5))
+        if area > max_area or min(cw, ch) > max_width or y0 <= head_limit:
+            continue
+        py, px = np.where(labels == cid)
+        for y, x in zip(py.tolist(), px.tolist()):
+            if iy.size > 0:
+                d2 = (iy - y) ** 2 + (ix - x) ** 2
+                j = int(np.argmin(d2))
+                if d2[j] <= ink_search_radius * ink_search_radius:
+                    fill_rgb = rgb[iy[j], ix[j]]
+                else:
+                    fill_rgb = np.array([28, 30, 36], dtype=np.uint8)
+            else:
+                fill_rgb = np.array([28, 30, 36], dtype=np.uint8)
+            out[y, x, :3] = fill_rgb
+            out[y, x, 3] = 255
+            filled_xy.append([x, y])
+    return out, filled_xy
+
+
+def clamp_residual_green_edge(
+    rgba: np.ndarray,
+    *,
+    bg_mode: str = "chroma_green",
+    head_protect_ratio: float = 0.40,
+    max_edge_px: int = 4,
+) -> tuple[np.ndarray, list[list[int]]]:
+    """Clamp <=4 residual lower-body green edge pixels on chroma_green cells (strict no-op on twilight_purple).
+
+    Modifies RGB only (G <= max(R, B)), leaving Alpha and upper head/face band untouched.
+    """
+    out = np.asarray(rgba, dtype=np.uint8).copy()
+    if bg_mode != "chroma_green":
+        return out, []
+    fg = out[:, :, 3] >= 128
+    ys_fg = np.where(fg)[0]
+    if ys_fg.size == 0:
+        return out, []
+    y_top, y_bot = int(ys_fg.min()), int(ys_fg.max())
+    head_limit = y_top + int(round((y_bot - y_top + 1) * head_protect_ratio))
+
+    k_cross = np.array([[0, 1, 0], [1, 1, 1], [0, 1, 0]], dtype=np.uint8)
+    eroded = cv2.erode(fg.astype(np.uint8), k_cross, iterations=1) > 0
+    rim = fg & (~eroded)
+    r, g, b = (out[:, :, c].astype(np.int16) for c in range(3))
+    strong_green = rim & (g > 75) & ((g - np.maximum(r, b)) > 18)
+    strong_green[: head_limit + 1, :] = False
+    gy, gx = np.where(strong_green)
+    if gy.size == 0 or gy.size > max_edge_px:
+        return out, []
+    changed: list[list[int]] = []
+    for y, x in zip(gy.tolist(), gx.tolist()):
+        cap = int(max(out[y, x, 0], out[y, x, 2]))
+        out[y, x, 1] = cap
+        changed.append([x, y])
+    return out, changed
+
+
 def shift_vfx_hue_preserve_core(
     vfx_rgba: np.ndarray,
     hue_shift_deg: float,

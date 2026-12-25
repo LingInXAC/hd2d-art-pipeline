@@ -29,6 +29,7 @@ from core.sanitize import redact_secrets, redact_structured, validate_safe_stem
 import gemini_api_2d as gem2d
 import hd2d_art
 import mannequin_guide_driver as mq
+import replay_workflow as rw
 import video_interpolator as vi
 
 _USER_HOME_RE = re.compile(r"(?:[A-Za-z]:[/\\]Users[/\\]|/Users/|/home/)", re.I)
@@ -53,48 +54,98 @@ def _assert_json_has_no_user_paths(test_case: unittest.TestCase, path: Path) -> 
         test_case.assertNotRegex(text, _USER_HOME_RE, f"{path.name} leaked local user path in decoded JSON string")
 
 
-def _write_minimal_cube_glb(path: Path) -> None:
+def _write_minimal_cube_glb(
+    path: Path,
+    *,
+    height: float = 2.0,
+    include_uv2: bool = False,
+    negative_scale: bool = False,
+    degenerate_tri: bool = False,
+) -> None:
     """Write a minimal valid uncompressed binary glTF 2.0 triangle mesh (.glb)."""
     positions = np.array(
         [
             [-0.5, 0.0, -0.5],
             [0.5, 0.0, -0.5],
-            [0.5, 2.0, -0.5],
-            [-0.5, 2.0, -0.5],
+            [0.5, height, -0.5],
+            [-0.5, height, -0.5],
             [-0.5, 0.0, 0.5],
             [0.5, 0.0, 0.5],
-            [0.5, 2.0, 0.5],
-            [-0.5, 2.0, 0.5],
+            [0.5, height, 0.5],
+            [-0.5, height, 0.5],
         ],
         dtype=np.float32,
     )
-    indices = np.array(
-        [
-            0, 1, 2, 0, 2, 3,
-            4, 6, 5, 4, 7, 6,
-            0, 4, 5, 0, 5, 1,
-            2, 6, 7, 2, 7, 3,
-            0, 3, 7, 0, 7, 4,
-            1, 5, 6, 1, 6, 2,
-        ],
-        dtype=np.uint16,
-    )
+    tri_list = [
+        0, 1, 2, 0, 2, 3,
+        4, 6, 5, 4, 7, 6,
+        0, 4, 5, 0, 5, 1,
+        2, 6, 7, 2, 7, 3,
+        0, 3, 7, 0, 7, 4,
+        1, 5, 6, 1, 6, 2,
+    ]
+    if degenerate_tri:
+        tri_list.extend([0, 0, 1])
+    indices = np.array(tri_list, dtype=np.uint16)
     pos_bytes = positions.tobytes()
     idx_bytes = indices.tobytes()
+    uv_bytes = np.zeros((len(positions), 2), dtype=np.float32).tobytes() if include_uv2 else b""
     bin_blob = pos_bytes + idx_bytes
     while len(bin_blob) % 4:
         bin_blob += b"\x00"
+    uv_offset = len(bin_blob)
+    if include_uv2:
+        bin_blob += uv_bytes
+        while len(bin_blob) % 4:
+            bin_blob += b"\x00"
+
+    attrs = {"POSITION": 0}
+    buffer_views = [
+        {"buffer": 0, "byteOffset": 0, "byteLength": len(pos_bytes)},
+        {"buffer": 0, "byteOffset": len(pos_bytes), "byteLength": len(idx_bytes)},
+    ]
+    accessors = [
+        {
+            "bufferView": 0,
+            "componentType": 5126,
+            "count": len(positions),
+            "type": "VEC3",
+            "min": positions.min(axis=0).tolist(),
+            "max": positions.max(axis=0).tolist(),
+        },
+        {
+            "bufferView": 1,
+            "componentType": 5123,
+            "count": len(indices),
+            "type": "SCALAR",
+        },
+    ]
+    if include_uv2:
+        attrs["TEXCOORD_1"] = 2
+        buffer_views.append({"buffer": 0, "byteOffset": uv_offset, "byteLength": len(uv_bytes)})
+        accessors.append(
+            {
+                "bufferView": 2,
+                "componentType": 5126,
+                "count": len(positions),
+                "type": "VEC2",
+            }
+        )
+
+    node_obj: dict = {"name": "TestCube", "mesh": 0}
+    if negative_scale:
+        node_obj["scale"] = [-1.0, 1.0, 1.0]
 
     gltf = {
         "asset": {"version": "2.0"},
         "scene": 0,
         "scenes": [{"nodes": [0]}],
-        "nodes": [{"name": "TestCube", "mesh": 0}],
+        "nodes": [node_obj],
         "meshes": [
             {
                 "primitives": [
                     {
-                        "attributes": {"POSITION": 0},
+                        "attributes": attrs,
                         "indices": 1,
                         "material": 0,
                     }
@@ -105,26 +156,8 @@ def _write_minimal_cube_glb(path: Path) -> None:
         "textures": [{"source": 0}],
         "images": [{"name": "albedo", "uri": "cube_albedo.png"}],
         "buffers": [{"byteLength": len(bin_blob)}],
-        "bufferViews": [
-            {"buffer": 0, "byteOffset": 0, "byteLength": len(pos_bytes)},
-            {"buffer": 0, "byteOffset": len(pos_bytes), "byteLength": len(idx_bytes)},
-        ],
-        "accessors": [
-            {
-                "bufferView": 0,
-                "componentType": 5126,
-                "count": len(positions),
-                "type": "VEC3",
-                "min": positions.min(axis=0).tolist(),
-                "max": positions.max(axis=0).tolist(),
-            },
-            {
-                "bufferView": 1,
-                "componentType": 5123,
-                "count": len(indices),
-                "type": "SCALAR",
-            },
-        ],
+        "bufferViews": buffer_views,
+        "accessors": accessors,
     }
     json_bytes = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
     while len(json_bytes) % 4:
@@ -174,6 +207,55 @@ class TestMannequinVideoGlbGemini(unittest.TestCase):
 
             with self.assertRaises(ValueError):
                 mq.options(["--out", td, "--head-preset", "bald", "--body-preset", "robe", "--weapon", "spear"])
+
+            # 10 heads x 8 bodies x 5 shapes x 10 modes + dual 1A charcoal run styles
+            self.assertEqual(len(mq.HEADS), 10)
+            self.assertEqual(len(mq.BODIES), 8)
+            self.assertEqual(len(mq.SHAPES), 5)
+            self.assertEqual(len(mq.MODES), 10)
+            for run_style in ("qinggong_c1m", "sprint_a_smooth"):
+                r8 = mq.options([
+                    "--out", td, "--head-preset", "veil_hat", "--body-preset", "cloak_long",
+                    "--mode", "run_8f", "--run-style", run_style,
+                ])
+                self.assertEqual(len(mq.pose_table(r8)), 8)
+                r4 = mq.options([
+                    "--out", td, "--head-preset", "twin_buns", "--body-preset", "fur_mantle",
+                    "--mode", "run_4f", "--run-style", run_style,
+                ])
+                self.assertEqual(len(mq.pose_table(r4)), 4)
+            with self.assertRaises(ValueError):
+                mq.guide_key("topknot", "robe", "young", "walk_4f", "4x2", "chroma_green", "qinggong_c1m")
+
+        # Charcoal 1A ink pass traces silhouette & limb overlap (>0.08m) without inking eyes (region 4)
+        rgb = np.full((16, 16, 3), (0, 177, 64), dtype=np.uint8)
+        region = np.zeros((16, 16), dtype=np.uint8)
+        depth = np.full((16, 16), 10.0, dtype=np.float32)
+        region[4:12, 4:10] = 1
+        depth[4:12, 4:10] = 2.0
+        region[5:11, 9:13] = 2
+        depth[5:11, 9:13] = 2.5
+        region[6:8, 6:8] = 4  # eyes
+        depth[6:8, 6:8] = 1.8
+        rgb[region == 4] = (20, 20, 20)
+        mq.ink_running_pose(rgb, region, depth)
+        self.assertEqual(tuple(rgb[3, 5].tolist()), (35, 32, 36))   # outer silhouette ink
+        self.assertEqual(tuple(rgb[7, 8].tolist()), (35, 32, 36))   # nearer limb overlap depth > 0.08m ink
+        self.assertEqual(tuple(rgb[6, 6].tolist()), (20, 20, 20))   # eyes untouched
+
+        # projection_gate & veil_gate pass valid framing and reject violations
+        k_run = mq.guide_key("topknot", "robe", "young", "run_8f", "4x2", "chroma_green", "qinggong_c1m")
+        mq.projection_gate(k_run, "S", 0, (112, 96), (208, 208), (104, 89))
+        with self.assertRaises(ValueError):
+            mq.projection_gate(k_run, "S", 0, (100, 96), (208, 208), (104, 89))
+
+        eye_pts = {(160, 120), (162, 120)}
+        skin_pts = {(158 + x, 118 + y) for x in range(6) for y in range(6)}
+        bare = {"G_Eyes": eye_pts, "G_HeadSkin": skin_pts}
+        stats = mq.veil_gate(bare, bare, {"hat": {(160, 100)}}, top=95, bottom=215, label="test_veil")
+        self.assertEqual(stats["retained"]["G_Eyes"], 1.0)
+        with self.assertRaises(ValueError):
+            mq.veil_gate({"G_Eyes": set(), "G_HeadSkin": skin_pts}, bare, {}, top=95, bottom=215, label="occluded")
 
     def test_video_interpolator_guards_and_prepare(self) -> None:
         with self.assertRaises(ValueError):
@@ -360,6 +442,152 @@ class TestMannequinVideoGlbGemini(unittest.TestCase):
             self.assertEqual(vram.main(["--root", str(d)]), 0)
             self.assertEqual(vram.main(["--root", str(d), "--check"]), 0)
 
+    def test_glb_check_uv2_geometry_r13_and_json(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            # Clean table height 0.55m (<= 0.62 * 0.9472m = 0.587m) with TEXCOORD_1
+            good_glb = d / "good_table.glb"
+            _write_minimal_cube_glb(good_glb, height=0.55, include_uv2=True)
+            out_buf = io.StringIO()
+            with mock.patch("sys.stdout", out_buf):
+                rc_ok = check_glb.main([
+                    str(good_glb), "--check-uv2", "--check-geometry", "--r13-category", "table", "--json",
+                ])
+            self.assertEqual(rc_ok, 0)
+            rep = json.loads(out_buf.getvalue())
+            self.assertTrue(rep["passed"])
+            self.assertTrue(rep["uv2_audit"]["passed"])
+            self.assertTrue(rep["geometry_audit"]["passed"])
+            self.assertTrue(rep["geometry_audit"]["watertight"])
+            self.assertTrue(rep["r13_audit"]["passed"])
+            for s in _iter_json_strings(rep):
+                self.assertNotRegex(s, _USER_HOME_RE)
+
+            # Missing UV2 fails --check-uv2
+            no_uv2 = d / "no_uv2.glb"
+            _write_minimal_cube_glb(no_uv2, height=0.55, include_uv2=False)
+            with mock.patch("sys.stdout", io.StringIO()):
+                self.assertEqual(check_glb.main([str(no_uv2), "--check-uv2", "--json"]), 1)
+
+            # Too-tall table (1.20m) fails --r13-category table
+            tall = d / "tall_table.glb"
+            _write_minimal_cube_glb(tall, height=1.20, include_uv2=True)
+            with mock.patch("sys.stdout", io.StringIO()):
+                self.assertEqual(check_glb.main([str(tall), "--r13-category", "table", "--json"]), 1)
+
+            # Negative determinant transform or degenerate triangle fails --check-geometry
+            neg_glb = d / "neg_scale.glb"
+            _write_minimal_cube_glb(neg_glb, height=0.55, include_uv2=True, negative_scale=True)
+            deg_glb = d / "degen.glb"
+            _write_minimal_cube_glb(deg_glb, height=0.55, include_uv2=True, degenerate_tri=True)
+            with mock.patch("sys.stdout", io.StringIO()):
+                self.assertEqual(check_glb.main([str(neg_glb), "--check-geometry", "--json"]), 1)
+                self.assertEqual(check_glb.main([str(deg_glb), "--check-geometry", "--json"]), 1)
+
+    def test_replay_workflow_static_and_single_patch_offline(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            # Build a 2x1 chroma-green 384x192 raw sheet (2 cells of 192x192)
+            cell = np.full((192, 192, 3), (0, 177, 64), dtype=np.uint8)
+            cell[53:181, 74:118] = (24, 26, 34)
+            cell[55:76, 80:112] = (30, 32, 40)
+            cell[66:88, 86:106] = (232, 184, 150)
+            cell[89:168, 76:116] = (92, 126, 148)
+            cell[168:181, 78:92] = (42, 36, 34)
+            cell[168:181, 100:114] = (42, 36, 34)
+            raw_sheet = np.hstack([cell, cell])
+            raw_p = d / "raw_2x1.png"
+            Image.fromarray(raw_sheet, "RGB").save(raw_p, format="PNG")
+            raw_sha = rw.sha256_file(raw_p)
+
+            manifest_p = d / "static_manifest.json"
+            manifest = {
+                "schema_version": 1,
+                "task_kind": "static_sheet",
+                "offline_demo": True,
+                "source": "raw_2x1.png",
+                "source_sha256": raw_sha,
+                "input": "raw_2x1.png",
+                "input_sha256": raw_sha,
+                "action": "walk_S",
+                "bg_mode": "chroma_green",
+                "grid": [2, 1],
+                "calls": 0,
+                "boot_y": 180,
+                "cell_size": [192, 192],
+                "protections": {"face_box": [84, 62, 108, 90], "weapon": [], "shoes": []},
+                "normal_policy": "v2",
+                "output": "out_static",
+                "cells": [
+                    {"index": 0, "direction": "S", "frame": 0, "duration_ms": 160, "inverse": [0, 0]},
+                    {"index": 1, "direction": "S", "frame": 1, "duration_ms": 160, "inverse": [0, 0]},
+                ],
+            }
+            manifest_p.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+            # Dry-run succeeds with zero files written
+            dry = rw.replay_manifest(manifest_p, dry_run=True)
+            self.assertTrue(dry["dry_run"])
+            self.assertEqual(dry["actual_calls"], 0)
+            self.assertFalse((d / "out_static" / "frames.png").exists())
+
+            # Real offline replay produces frames.png + normal.png + relative receipt
+            receipt = rw.replay_manifest(manifest_p)
+            self.assertEqual(receipt["actual_calls"], 0)
+            self.assertTrue((d / "out_static" / "frames.png").is_file())
+            self.assertTrue((d / "out_static" / "normal.png").is_file())
+            _assert_json_has_no_user_paths(self, manifest_p)
+
+            # Re-running intact manifest returns cached receipt
+            receipt2 = rw.replay_manifest(manifest_p)
+            self.assertEqual(receipt2["signature"], receipt["signature"])
+
+            # Single-cell patch replaces cell 1 while keeping cell 0 byte-for-byte identical
+            base_rgba = np.array(Image.open(d / "out_static" / "frames.png").convert("RGBA"), dtype=np.uint8)
+            cell0_before = rw.digest_array(base_rgba[:, :192])
+            cell2 = cell.copy()
+            cell2[110:150, 82:110] = (140, 108, 86)  # recolored lower torso in cell 1 only
+            patch_raw_p = d / "patch_cell.png"
+            Image.fromarray(cell2, "RGB").save(patch_raw_p, format="PNG")
+            patch_sha = rw.sha256_file(patch_raw_p)
+            base_sha = rw.sha256_file(d / "out_static" / "frames.png")
+
+            patch_manifest_p = d / "patch_manifest.json"
+            patch_manifest = {
+                "schema_version": 1,
+                "task_kind": "single_patch",
+                "offline_demo": True,
+                "source": "patch_cell.png",
+                "source_sha256": patch_sha,
+                "input": "patch_cell.png",
+                "input_sha256": patch_sha,
+                "base": "out_static/frames.png",
+                "base_sha256": base_sha,
+                "base_cols": 2,
+                "target": 1,
+                "action": "walk_S_patch",
+                "bg_mode": "chroma_green",
+                "grid": [1, 1],
+                "calls": 0,
+                "boot_y": 180,
+                "cell_size": [192, 192],
+                "protections": {"face_box": [84, 62, 108, 90], "weapon": [], "shoes": []},
+                "normal_policy": "v2",
+                "output": "out_patch",
+                "cells": [{"index": 0, "direction": "S", "frame": 1, "duration_ms": 160, "inverse": [0, 0]}],
+            }
+            patch_manifest_p.write_text(json.dumps(patch_manifest, indent=2), encoding="utf-8")
+            patch_rc = rw.main([str(patch_manifest_p)])
+            self.assertEqual(patch_rc, 0)
+            patched_rgba = np.array(Image.open(d / "out_patch" / "frames.png").convert("RGBA"), dtype=np.uint8)
+            self.assertEqual(rw.digest_array(patched_rgba[:, :192]), cell0_before)
+            _assert_json_has_no_user_paths(self, patch_manifest_p)
+
+            # Tampering output after receipt triggers resume integrity failure
+            (d / "out_static" / "frames.png").write_bytes(b"corrupted")
+            with self.assertRaises(ValueError):
+                rw.replay_manifest(manifest_p)
+
     def test_gemini_2d_dry_run_and_local_process(self) -> None:
         manifest = REPO_ROOT / "examples" / "sample_gemini_manifest.json"
         with tempfile.TemporaryDirectory() as td:
@@ -534,6 +762,44 @@ class TestMannequinVideoGlbGemini(unittest.TestCase):
             self.assertEqual(rc2, 0)
             self.assertTrue((Path(td) / "derived" / "a.png").is_file())
             self.assertTrue((Path(td) / "qa.png").is_file())
+
+    def test_gemini_2d_chroma_green_twilight_purple_and_grids(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            src_img = Path(td) / "sprite.png"
+            Image.new("RGBA", (64, 64), (100, 120, 140, 255)).save(src_img)
+            with mock.patch.object(gem2d, "resolve_api_key") as m_key, mock.patch.object(gem2d, "call_gemini_image") as m_call:
+                buf_g = io.StringIO()
+                with mock.patch("sys.stdout", buf_g):
+                    rc_g = gem2d.main([
+                        "generate", "--preset", "custom", "--job-id", "walk_vol1",
+                        "--bg-mode", "chroma_green", "--grid", "4x2", "--image-size", "2K",
+                        "--prompt", "HD-2D swordsman walk cycle", "--out-dir", td,
+                    ])
+                self.assertEqual(rc_g, 0)
+                self.assertIn("#00B140", buf_g.getvalue())
+                self.assertIn("4x2", buf_g.getvalue())
+
+                buf_p = io.StringIO()
+                with mock.patch("sys.stdout", buf_p):
+                    rc_p = gem2d.main([
+                        "generate", "--preset", "custom", "--job-id", "jade_monk",
+                        "--bg-mode", "twilight_purple", "--grid", "4x4", "--image-size", "2K",
+                        "--prompt", "HD-2D emerald robe stance", "--out-dir", td,
+                    ])
+                self.assertEqual(rc_p, 0)
+                self.assertIn("#6A359C", buf_p.getvalue())
+                self.assertIn("4x4", buf_p.getvalue())
+
+                buf_e = io.StringIO()
+                with mock.patch("sys.stdout", buf_e):
+                    rc_e = gem2d.main([
+                        "edit", "--input-image", str(src_img), "--bg-mode", "chroma_green",
+                        "--prompt", "darken boots", "--out-dir", td,
+                    ])
+                self.assertEqual(rc_e, 0)
+                self.assertIn("#00B140", buf_e.getvalue())
+                m_key.assert_not_called()
+                m_call.assert_not_called()
 
     def test_doctor_missing_parent_pkg_and_blender_error_no_arg_echo(self) -> None:
         real_find_spec = hd2d_art.importlib.util.find_spec

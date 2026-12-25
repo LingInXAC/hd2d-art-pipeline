@@ -110,7 +110,9 @@ class TestOpenSourceHygiene(unittest.TestCase):
         self.assertTrue(txt.startswith("---\n"), "SKILL.md must begin with YAML frontmatter")
         self.assertIn("name: hd2d-art-pipeline", txt)
         self.assertIn("description:", txt)
-        self.assertLessEqual(len(lines), 160, f"SKILL.md too long ({len(lines)} lines > 160); move details to references/")
+        self.assertLessEqual(len(lines), 120, f"SKILL.md too long ({len(lines)} lines > 120); move details to references/")
+        refs = sorted((SKILL_DIR / "references").glob("*.md"))
+        self.assertEqual(len(refs), 8, f"Expected 8 reference manuals (01..08), found {len(refs)}")
 
         yaml_txt = (SKILL_DIR / "agents" / "openai.yaml").read_text(encoding="utf-8")
         for key in ("display_name:", "short_description:", "default_prompt:", "allow_implicit_invocation:"):
@@ -141,7 +143,8 @@ class TestOpenSourceHygiene(unittest.TestCase):
     def test_godot_shaders_are_self_contained(self) -> None:
         shader_dir = REPO_ROOT / "shaders" / "godot4"
         shaders = sorted(shader_dir.glob("*.gdshader"))
-        self.assertEqual(len(shaders), 3)
+        self.assertEqual(len(shaders), 4)
+        self.assertTrue((shader_dir / "hd2d_roof_smooth_alpha.gdshader").is_file())
         for sh in shaders:
             txt = sh.read_text(encoding="utf-8")
             self.assertNotIn('#include "res://', txt, f"{sh.name} must not have external res:// includes")

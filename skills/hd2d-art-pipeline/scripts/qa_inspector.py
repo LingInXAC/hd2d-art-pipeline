@@ -107,10 +107,9 @@ def _count_interior_holes(rgba: np.ndarray) -> tuple[int, int]:
 def _inspect_interior_pockets(rgba: np.ndarray) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Inspect 4-connected transparent pockets enclosed by opaque foreground.
 
-    - Real cutout punctures inside cloth/crown/skin lack a continuous #141619 dark outline
-      around their perimeter (`dark_border_ratio < 0.72`).
-    - Intentional anatomical gaps (armpit-to-waist or arm-to-spear loops) are fully framed
-      by dark pixel-art outlines (`dark_border_ratio >= 0.72`).
+    Keep the original dark-outline rule. On light cloth, a large opening (>= 20 px)
+    may instead have a blue-gray rim (luma <= 96 >= 78%) with a sharp rise in
+    brightness (+35) one pixel into the adjacent foreground fabric.
     """
     alpha_fg = rgba[:, :, 3] >= 128
     h, w = alpha_fg.shape
@@ -168,6 +167,23 @@ def _inspect_interior_pockets(rgba: np.ndarray) -> tuple[list[dict[str, Any]], l
         dark_cnt = sum(1 for by, bx in border_pts if luma[by, bx] <= 64.0)
         dark_ratio = dark_cnt / len(border_pts) if border_pts else 0.0
         gap = (dark_ratio >= 0.72 and area >= 6) or (dark_ratio >= 0.90 and area >= 2)
+        if not gap and area >= 20 and border_pts:
+            # Compare unique four-neighbor rings using exact integer luma to keep inclusive boundaries exact.
+            def lumas(points):
+                py, px = zip(*points)
+                return rgba[py, px, :3].astype(np.int64) @ [299, 587, 114]
+
+            rim = lumas(border_pts)
+            if 100 * np.count_nonzero(rim <= 96000) >= 78 * len(rim):
+                inner = {
+                    (ny, nx)
+                    for by, bx in border_pts
+                    for ny, nx in ((by - 1, bx), (by + 1, bx), (by, bx - 1), (by, bx + 1))
+                    if 0 <= ny < h and 0 <= nx < w and alpha_fg[ny, nx]
+                } - border_pts
+                if inner:
+                    cloth = lumas(inner)
+                    gap = bool(cloth.sum() * len(rim) >= (rim.sum() + 35000 * len(rim)) * len(cloth))
         xx, yy = zip(*pixels)
         pocket = dict(area=area, x0=min(xx), y0=min(yy), x1=max(xx), y1=max(yy),
                       cx=round(sum(xx)/area, 2), cy=round(sum(yy)/area, 2),
@@ -855,7 +871,8 @@ def _inspect_frame(row, root, folder):
 
     if frame and frame.is_file() and "bg_mode" not in missing and "white_source" not in missing:
         run("integrity", check_anchor_integrity, frame, bg_mode=row["bg_mode"],
-            white_source=paths.get("white_source"))
+            white_source=paths.get("white_source"),
+            airborne_range=(152, 180) if row.get("airborne_run") is True else None)
     if frame and frame.is_file() and idle and idle.is_file() and direction in TIER128_DIRECTIONS:
         integrity = checks.get("integrity", {})
         try:
@@ -927,15 +944,31 @@ def audit_delivery(manifest, out_dir):
     _check_delivery_paths(manifest, rows, out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     results = []
+    airborne: dict[tuple[str, str], list[int]] = {}
     for i, row in enumerate(rows):
         label = str(row.get("id", row.get("final_png", i))) if isinstance(row, dict) else str(i)
         folder = out_dir / f"{i:04d}"
         try:
+            if isinstance(row, dict) and "airborne_run" in row:
+                _require(type(row["airborne_run"]) is bool, "invalid airborne flag")
+            if isinstance(row, dict) and row.get("airborne_run"):
+                _require(
+                    row.get("source_action") == row.get("action", "run") == "run"
+                    and row.get("direction") in TIER128_DIRECTIONS,
+                    "airborne only applies to run rows",
+                )
+                airborne.setdefault((row["source_action"], row["direction"]), []).append(i)
             report = _inspect_frame(row, manifest.parent, folder)
         except INPUT_ERRORS as exc:
             report = dict(errors=[str(exc)], checks={}, missing=[], card=None)
         results.append(dict(index=i, id=label, exit_code=int(bool(report["errors"])),
                             signature="", **report))
+    for key, indices in airborne.items():
+        feet = [results[i]["checks"].get("integrity", {}).get("foot_y", -1) for i in indices]
+        if max(feet) != 180:
+            for i in indices:
+                results[i]["errors"].append(f"{key}: row max foot_y must be 180, got {max(feet)}")
+                results[i]["exit_code"] = 1
     summary = dict(ok=not any(r["exit_code"] for r in results), frames=results)
     (out_dir/"report.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     return summary
@@ -1003,6 +1036,7 @@ def check_anchor_integrity(
     path: Path,
     *,
     expected_foot_y: int = 180,
+    airborne_range: Optional[tuple[int, int]] = None,
     expected_size: tuple[int, int] = (192, 192),
     check_rod_conflict: bool = True,
     bg_mode: str = "green",
@@ -1053,11 +1087,16 @@ def check_anchor_integrity(
         violet_mask = fg & (b >= 165) & (r >= 85) & (r <= 195) & (g <= 85) & ((b - g) >= 95) & ((r - g) >= 55)
         rod_conflict = int(np.sum(blue_mask | violet_mask))
 
+    aligned = y1 == expected_foot_y
+    if airborne_range is not None:
+        lo, hi = airborne_range
+        _require(152 <= lo <= hi <= expected_foot_y, "invalid airborne foot range")
+        aligned = y0 > 0 and lo <= y1 <= hi
     ok = (
         true_png
         and (w, h) == expected_size == (192, 192)
         and expected_foot_y == 180 and x1-x0+1 <= 176 and purple == 0
-        and y1 == expected_foot_y
+        and aligned
         and holes == 0
         and green_spill == 0
         and rod_conflict == 0
@@ -1088,7 +1127,7 @@ def check_anchor_integrity(
             (purple, f"purple spill: {purple}"), (x1-x0+1 > 176, "anchor width > 176"),
             (green_spill, f"green spill: {green_spill}"), (holes, "interior holes"),
             (rod_conflict, "rod conflict"), (not true_png, "invalid PNG"),
-            ((w, h) != expected_size, "invalid size"), (y1 != expected_foot_y, "foot misaligned")) if fail],
+            ((w, h) != expected_size, "invalid size"), (not aligned, "foot misaligned")) if fail],
         "proxy_rod_conflict_px": rod_conflict,
     }
 

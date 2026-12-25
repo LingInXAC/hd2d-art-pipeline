@@ -13,7 +13,7 @@ python -B scripts/hd2d_art.py qa inspect-cutout ./output/final_sprites --json
 - **Cloth mask hygiene**: Verifies dual-channel `*_cloth_mask.png` keeps `Blue == 0`.
 - **Enclosed white islands**: Flags residual interior uncleaned white pockets below the head/neck zone.
 
-### Gate B · Static Keyframe Three Sentinels & `hole_review`
+### Gate B · Static Keyframe Three Sentinels, `airborne_run` & Light-Cloth Air-Gap Contrast
 When using `keyframes` (`static_keyframes.py`), run independent audit verification:
 ```bash
 python -B scripts/hd2d_art.py qa check-face-drift --direction S ...
@@ -27,6 +27,12 @@ python -B scripts/hd2d_art.py qa audit-delivery \
 - **Sentinel A (`check-face-drift`)**: Verifies facial scale/features stay anchored to the canonical idle reference.
 - **Sentinel B (`check-center`)**: Verifies horizontal body centering and margin safety.
 - **Sentinel C (`check-face-untouched`)**: Proves `0 px` RGBA modification inside the face region after undoing the legal integer translation from `standard.png` to `final.png` — scripts must **never** paint over or filter faces. Independent `audit-delivery` fails closed unless the reviewer explicitly exports space-separated provenance SHA-256 digests from `trust_digests.json` in `ANCHOR_TRUST_SHA256` (preventing self-signed provenance spoofing).
+- **Shared-Baseline Airborne Run Gate (`"airborne_run": true`)**: Allowed only on `run` action rows in `delivery_manifest.json`. Permits airborne stride frames to float within `152 <= foot_y <= 180` (`head_y > 0`), while enforcing that each `(action, direction)` row achieves `max(foot_y) == 180` so at least one frame per cycle plants firmly on the ground.
+- **Light-Cloth Blue-Gray Outline Air-Gap Contrast Rule**: In `_inspect_interior_pockets()`, an enclosed transparent pocket whose border misses the strict dark-ink rule (`luma <= 64`) is still classified as a legitimate `outlined_air_gaps` pocket (never a false-positive puncture on white/pale garments) **if and only if** all three hold using exact integer arithmetic:
+  1. `area >= 20 px`,
+  2. `>= 78%` of border pixels have `luma <= 96`, and
+  3. Mean luma of 4-neighbor inner foreground pixels is `>= 35` brighter than the border mean.
+  True punctures without a contrasting outline are still rejected 100% of the time (never alter costume design just to avoid false hole alarms).
 - **`hole_review` classification**: Every enclosed transparent hole is inverse-mapped back onto original 2K RGB pixels:
   - `>= 80%` original backdrop color → `source_backdrop_gap_review` (legitimate open-air gap, e.g., between arm and torso — inspect visually).
   - `< 80%` → `cloth_puncture_suspect` (unintended puncture hole — **zero tolerance**).
@@ -54,6 +60,9 @@ Automatically enforced at the end of `hd2d_art.py normals`:
 - Exact W×H match, true `\x89PNG` header, `alpha_mismatch == 0` (`albedo.a >= 128` ↔ `normal.a >= 128`)
 - Background pixels strictly `(128, 128, 255, 0)`
 - Foreground Alpha strictly `128 + (rim_q << 3) + spec_q` (`128..248`), `nz > 0`, unit vector length in `[0.96, 1.04]`.
+
+### Gate E · World Lighting/Weather 8-Frame Ablation
+For 3D scene lighting, occlusion, and weather milestones, capture 8 identical `26°` PNG shots (`F0` Full + `F1`–`F7` toggling off one layer at a time) per [08-hd2d-world-craft-lighting-weather.md](08-hd2d-world-craft-lighting-weather.md) §6.
 
 ## 2. Human / Reviewer Calibration Checklist (Zero Flattery, Zero False FAILs)
 

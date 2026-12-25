@@ -26,6 +26,8 @@ from core.sprite_post import (
 from core.sprite_sheets import (
     BG_PRESETS,
     build_masked_patch_sheet,
+    clamp_residual_green_edge,
+    close_narrow_chroma_seams,
     cutout_multi_bg,
     detect_lazy_duplicate_frames,
     finish_logical_cell,
@@ -149,6 +151,33 @@ class TestCoreAndSheets(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             p = save_true_lossless_png(fg, Path(td) / "ok.png")
             self.assertEqual(p.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+
+    def test_close_narrow_chroma_seams_and_clamp_residual_green_edge(self) -> None:
+        arr = _make_character_rgba(192, robe_rgb=(120, 140, 160))
+        # Carve one 2x3 enclosed seam inside lower robe (below 40% head protection band)
+        # and one 2x3 seam inside upper head protection band (must stay untouched!)
+        arr[140:143, 94:96] = (0, 0, 0, 0)
+        arr[72:75, 94:96] = (0, 0, 0, 0)
+        repaired, filled_xy = close_narrow_chroma_seams(arr)
+        self.assertEqual(len(filled_xy), 6)
+        self.assertTrue(np.all(repaired[140:143, 94:96, 3] == 255))
+        # Upper head band must NEVER be modified
+        self.assertTrue(np.all(repaired[72:75, 94:96, 3] == 0))
+
+        # Inject 2 strong-green pixels on outer silhouette in lower robe + 2 in upper head
+        edge_arr = _make_character_rgba(192, robe_rgb=(120, 140, 160))
+        edge_arr[140:142, 74] = (40, 150, 42, 255)
+        edge_arr[60:62, 74] = (40, 150, 42, 255)
+        clamped, changed = clamp_residual_green_edge(edge_arr, bg_mode="chroma_green")
+        self.assertEqual(len(changed), 2)
+        self.assertTrue(np.all(clamped[140:142, 74, 1] <= np.maximum(clamped[140:142, 74, 0], clamped[140:142, 74, 2])))
+        self.assertEqual(tuple(clamped[60, 74].tolist()), (40, 150, 42, 255))
+        self.assertTrue(np.array_equal(clamped[..., 3], edge_arr[..., 3]))
+
+        # Twilight purple must be a strict no-op
+        noop_arr, noop_changed = clamp_residual_green_edge(edge_arr, bg_mode="twilight_purple")
+        self.assertEqual(noop_changed, [])
+        self.assertTrue(np.array_equal(noop_arr, edge_arr))
 
 
 if __name__ == "__main__":

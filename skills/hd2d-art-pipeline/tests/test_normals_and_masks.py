@@ -18,7 +18,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 from bake_modular_mask import bake_mat_mask_from_arrays
 from bake_normals_v2 import bake_one_sheet
-from extract_head_offsets import build_head_offsets_payload, extract_frame_head_center
+from extract_head_offsets import build_head_offsets_payload, extract_frame_head_center, extract_sheet_head_offsets
 
 
 def _make_sprite_cell(robe_rgb=(220, 224, 232)) -> np.ndarray:
@@ -99,6 +99,13 @@ class TestNormalsAndMasks(unittest.TestCase):
             self.assertEqual(payload["schema_version"], "hd2d_head_offsets_v1")
             self.assertEqual(len(payload["directions"]), 8)
             self.assertEqual(len(payload["head_offsets"]["idle"]["S"]), 4)
+
+            # Direct tier_128 directory is also accepted; bad sheet dimensions are rejected
+            direct = build_head_offsets_payload(tdir, primary_tier="tier_128", character_id="demo_hero")
+            self.assertEqual(direct["head_offsets"], payload["head_offsets"])
+            bad_sheet = np.zeros((256, 256, 4), dtype=np.uint8)
+            with self.assertRaises(ValueError):
+                extract_sheet_head_offsets(bad_sheet, 192, 4, anim_name="idle")
 
 
 if __name__ == "__main__":

@@ -39,6 +39,15 @@ SUPPORTED_MODELS = (
 )
 SUPPORTED_IMAGE_SIZES = ("512", "1K", "2K", "4K")
 
+SUPPORTED_BG_MODES = ("white", "chroma_green", "twilight_purple")
+SUPPORTED_GRIDS = ("1x1", "2x2", "4x2", "4x4")
+
+BG_DESCRIPTIONS: dict[str, tuple[str, tuple[int, int, int, int]]] = {
+    "white": ("pure solid flat white #FFFFFF", (255, 255, 255, 255)),
+    "chroma_green": ("pure solid flat matte chroma green #00B140", (0, 177, 64, 255)),
+    "twilight_purple": ("pure solid flat matte twilight purple #6A359C", (106, 53, 156, 255)),
+}
+
 GRID_2X2_SUFFIX = (
     "Strictly output a 2x2 grid of 4 completely separate, centered items on a pure solid flat white #FFFFFF background. "
     "Leave generous empty white margins between all 4 items and the image borders so none of them touch or overlap. "
@@ -86,14 +95,46 @@ def guess_mime_type(path: str) -> str:
     return "image/png"
 
 
-def build_prompt(base_prompt: str, grid: str, has_refs: bool, preset: str) -> str:
-    """根据预设与网格模式拼接约束提示词，替换“透明背景”字样防大模型画棋盘格，保证纯白平底与四象限留白。"""
-    cleaned = base_prompt.strip().replace("透明背景", "纯白平底背景")
+def build_grid_suffix(grid: str, bg_mode: str = "white") -> str:
+    """Return layout + flat backdrop prompt constraints for the chosen grid and background mode."""
+    if bg_mode not in BG_DESCRIPTIONS:
+        raise ValueError(f"Unsupported bg_mode: {bg_mode!r}")
+    if bg_mode == "white" and grid == "2x2":
+        return GRID_2X2_SUFFIX
+    if bg_mode == "white" and grid == "1x1":
+        return SINGLE_ITEM_SUFFIX
+
+    bg_phrase, _ = BG_DESCRIPTIONS[bg_mode]
+    if grid == "1x1":
+        return (
+            f"Strictly output 1 centered subject on a {bg_phrase} background with generous margins. "
+            "No text, no labels, no borders, no drop shadows, no background scenery."
+        )
+    cols, rows = map(int, grid.split("x"))
+    total = cols * rows
+    return (
+        f"Strictly output a uniform {cols}x{rows} grid ({cols} columns by {rows} rows, {total} completely separate, "
+        f"centered subjects) on a {bg_phrase} background. Leave generous empty background margins between every cell "
+        "and the image borders so no silhouettes touch or overlap. "
+        "No text, no labels, no grid lines, no boxes, no drop shadows, no background scenery."
+    )
+
+
+def build_prompt(
+    base_prompt: str,
+    grid: str,
+    has_refs: bool,
+    preset: str,
+    bg_mode: str = "white",
+) -> str:
+    """Assemble preset, prompt, and flat-backdrop grid constraints (replaces checkerboard-prone transparent wording)."""
+    bg_phrase, _ = BG_DESCRIPTIONS[bg_mode]
+    cleaned = base_prompt.strip().replace("透明背景", f"{bg_phrase}背景")
     parts = []
     if preset == "foliage" and has_refs:
         parts.append(FOLIAGE_STYLE_PROMPT.strip())
     parts.append(cleaned)
-    parts.append(GRID_2X2_SUFFIX if grid == "2x2" else SINGLE_ITEM_SUFFIX)
+    parts.append(build_grid_suffix(grid, bg_mode=bg_mode))
     return " ".join(parts)
 
 
@@ -493,6 +534,7 @@ def run_generate_cmd(args: argparse.Namespace) -> int:
         return 2
     is_dry_run = not confirm_spend
 
+    bg_mode = getattr(args, "bg_mode", "white")
     jobs: list[dict[str, Any]] = []
     if args.preset == "manifest":
         if not args.manifest:
@@ -512,9 +554,10 @@ def run_generate_cmd(args: argparse.Namespace) -> int:
             jobs.append(
                 {
                     "id": sid,
-                    "prompt": build_prompt(s["prompt"], "2x2", bool(args.ref), "manifest"),
+                    "prompt": build_prompt(s["prompt"], "2x2", bool(args.ref), "manifest", bg_mode=bg_mode),
                     "keys": skeys,
                     "grid": "2x2",
+                    "bg_mode": bg_mode,
                 }
             )
     else:
@@ -525,7 +568,7 @@ def run_generate_cmd(args: argparse.Namespace) -> int:
         prompt_text = (
             args.prompt.strip()
             if getattr(args, "raw_prompt", False)
-            else build_prompt(args.prompt, args.grid, bool(args.ref), args.preset)
+            else build_prompt(args.prompt, args.grid, bool(args.ref), args.preset, bg_mode=bg_mode)
         )
         jobs.append(
             {
@@ -533,6 +576,7 @@ def run_generate_cmd(args: argparse.Namespace) -> int:
                 "prompt": prompt_text,
                 "keys": keys,
                 "grid": args.grid,
+                "bg_mode": bg_mode,
             }
         )
 
@@ -582,7 +626,12 @@ def run_generate_cmd(args: argparse.Namespace) -> int:
         raw_path = ensure_within_dir(raw_dir / f"{job['id']}.png", out_root, label="raw output")
         if is_dry_run:
             rel_raw = safe_report_path(raw_path, out_root)
-            print(f"[DRY-RUN] job={job['id']} raw={rel_raw} (pass --confirm-spend --max-calls {len(jobs)} to execute)")
+            print(
+                f"[DRY-RUN] job={job['id']} bg_mode={job['bg_mode']} grid={job['grid']} "
+                f"raw={rel_raw} (pass --confirm-spend --max-calls {len(jobs)} to execute)"
+            )
+            if (job["bg_mode"] != "white" or job["grid"] in ("4x2", "4x4")) and args.image_size == "1K":
+                print("[DRY-RUN NOTE] Recommended: pass --image-size 2K for chroma character sheets and 4x2/4x4 grids.")
             print(json.dumps(redact_payload(payload), ensure_ascii=False, indent=2))
             continue
 
@@ -594,21 +643,28 @@ def run_generate_cmd(args: argparse.Namespace) -> int:
         print(f"Saved raw -> {safe_report_path(raw_path, out_root)}", flush=True)
 
         if not args.no_process:
-            job_derived = ensure_within_dir(derived_dir / job["id"], out_root, label="derived dir")
-            qa_path = ensure_within_dir(out_root / f"{job['id']}_qa_4x.png", out_root, label="qa sheet")
-            saved = process_raw_sheet(
-                raw_png_path=str(raw_path),
-                out_dir=str(job_derived),
-                grid=job["grid"],
-                keys=job["keys"],
-                target_size=args.target_size,
-                target_span=args.target_span,
-                pixel_snap=args.pixel_snap,
-                strip_interior_white=args.strip_interior_white,
-                contact_sheet_path=str(qa_path),
-            )
-            print(f"Sliced {len(saved)} sprites -> {safe_report_path(job_derived, out_root)}")
-            print(f"QA sheet -> {safe_report_path(qa_path, out_root)}")
+            if job["bg_mode"] != "white" or job["grid"] not in ("1x1", "2x2"):
+                print(
+                    f"Handoff ready -> run `hd2d_art.py cutout {safe_report_path(raw_path, out_root)} "
+                    f"-o <out_dir> --bg-mode {job['bg_mode']} --grid {job['grid']} --logical-finish` "
+                    "(or feed into `hd2d_art.py keyframes`)."
+                )
+            else:
+                job_derived = ensure_within_dir(derived_dir / job["id"], out_root, label="derived dir")
+                qa_path = ensure_within_dir(out_root / f"{job['id']}_qa_4x.png", out_root, label="qa sheet")
+                saved = process_raw_sheet(
+                    raw_png_path=str(raw_path),
+                    out_dir=str(job_derived),
+                    grid=job["grid"],
+                    keys=job["keys"],
+                    target_size=args.target_size,
+                    target_span=args.target_span,
+                    pixel_snap=args.pixel_snap,
+                    strip_interior_white=args.strip_interior_white,
+                    contact_sheet_path=str(qa_path),
+                )
+                print(f"Sliced {len(saved)} sprites -> {safe_report_path(job_derived, out_root)}")
+                print(f"QA sheet -> {safe_report_path(qa_path, out_root)}")
 
     return 0
 
@@ -632,19 +688,19 @@ def run_process_cmd(args: argparse.Namespace) -> int:
     return 0
 
 
-def encode_image_for_edit(src_path: str, canvas_side: int = 512) -> tuple[str, str]:
-    """将输入图（含透明 PNG）以最近邻居中铺在纯白平底正方形画布上并编码为 PNG base64。"""
+def encode_image_for_edit(src_path: str, canvas_side: int = 512, bg_mode: str = "white") -> tuple[str, str]:
+    """Center input image (including transparent PNG) onto a solid square backdrop and encode PNG base64."""
     im = Image.open(src_path).convert("RGBA")
     w, h = im.size
     side = max(canvas_side, w, h)
-    # 留出适当白边防止模型裁边，且对小像素图整数倍放大保持边缘锐利
     margin = max(16, side // 10)
     avail = side - margin * 2
     scale = max(1, avail // max(1, max(w, h))) if max(w, h) <= avail else (avail / float(max(w, h)))
     nw = max(1, int(round(w * scale)))
     nh = max(1, int(round(h * scale)))
     resized = im.resize((nw, nh), Image.Resampling.NEAREST)
-    canvas = Image.new("RGBA", (side, side), (255, 255, 255, 255))
+    _, bg_rgba = BG_DESCRIPTIONS[bg_mode]
+    canvas = Image.new("RGBA", (side, side), bg_rgba)
     canvas.paste(resized, ((side - nw) // 2, (side - nh) // 2), resized)
     buf = io.BytesIO()
     canvas.convert("RGB").save(buf, format="PNG")
@@ -674,11 +730,12 @@ def run_edit_cmd(args: argparse.Namespace) -> int:
         print(f"ERR: input image not found: {Path(src_path).name}", file=sys.stderr)
         return 2
 
+    bg_mode = getattr(args, "bg_mode", "white")
     prompt = args.prompt.strip()
     if not args.raw_prompt:
-        prompt = f"{prompt} {SINGLE_ITEM_SUFFIX}"
+        prompt = f"{prompt} {build_grid_suffix('1x1', bg_mode=bg_mode)}"
 
-    b64_data, mime_type = encode_image_for_edit(src_path)
+    b64_data, mime_type = encode_image_for_edit(src_path, bg_mode=bg_mode)
     payload: dict[str, Any] = {
         "model": args.model,
         "input": [
@@ -716,6 +773,13 @@ def run_edit_cmd(args: argparse.Namespace) -> int:
         decoded_im.save(raw_path, format="PNG")
     print(f"Saved raw -> {safe_report_path(raw_path, out_root)}", flush=True)
 
+    if bg_mode != "white":
+        print(
+            f"Handoff ready -> run `hd2d_art.py cutout {safe_report_path(raw_path, out_root)} "
+            f"-o <out.png> --bg-mode {bg_mode} --logical-finish`."
+        )
+        return 0
+
     saved = process_raw_sheet(
         raw_png_path=str(raw_path),
         out_dir=str(derived_dir),
@@ -752,7 +816,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_gen.add_argument("--model", choices=SUPPORTED_MODELS, default="gemini-nano-banana-3")
     p_gen.add_argument("--aspect-ratio", default="1:1")
     p_gen.add_argument("--image-size", choices=SUPPORTED_IMAGE_SIZES, default="1K")
-    p_gen.add_argument("--grid", choices=["2x2", "1x1"], default="2x2")
+    p_gen.add_argument("--bg-mode", choices=SUPPORTED_BG_MODES, default="white", help="Backdrop mode: white (icons/foliage), chroma_green (#00B140), or twilight_purple (#6A359C)")
+    p_gen.add_argument("--grid", choices=SUPPORTED_GRIDS, default="2x2")
     p_gen.add_argument("--keys", type=str, default="", help="2x2 四象限命名（tl,tr,bl,br 逗号分隔）")
     p_gen.add_argument("--out-dir", default=DEFAULT_OUT_DIR)
     p_gen.add_argument("--target-size", type=int, default=64, help="输出画布边长，0 表示紧致裁切原尺寸")
@@ -772,6 +837,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_edit.add_argument("--model", choices=SUPPORTED_MODELS, default="gemini-nano-banana-3")
     p_edit.add_argument("--aspect-ratio", default="1:1")
     p_edit.add_argument("--image-size", choices=SUPPORTED_IMAGE_SIZES, default="1K")
+    p_edit.add_argument("--bg-mode", choices=SUPPORTED_BG_MODES, default="white", help="Backdrop mode: white, chroma_green (#00B140), or twilight_purple (#6A359C)")
     p_edit.add_argument("--out-dir", default=DEFAULT_OUT_DIR)
     p_edit.add_argument("--target-size", type=int, default=64)
     p_edit.add_argument("--target-span", type=int, default=56)

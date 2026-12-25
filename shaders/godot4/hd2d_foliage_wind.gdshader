@@ -7,6 +7,8 @@ render_mode cull_disabled, depth_draw_opaque, specular_disabled;
 // 3. Soft-edge silhouette harmony (`edge_darken_ratio = 0.76`) eliminates white halos and avoids
 //    thick 2x black pixel outlines so midground foliage harmonizes with 135 px/m foreground characters.
 // 4. Screen-space `fwidth` anti-moiré pre-filtering prevents shimmer at 800x600 / 720p / 1080p.
+// 5. Wave 1A V09: zero canopy character hole-punching — foliage keeps true depth & clean alpha-scissor cut,
+//    paired with a separate 2px inverse-depth silhouette pass when characters walk behind trees.
 
 uniform sampler2D foliage_tex : source_color, filter_linear_mipmap, repeat_disable;
 uniform vec4 albedo_tint : source_color = vec4(1.0, 1.0, 1.0, 1.0);
@@ -26,7 +28,6 @@ uniform bool canopy_sun_gaps = true;
 
 instance uniform float phase_offset = 0.0;
 instance uniform vec3 leaf_glaze = vec3(1.0);
-instance uniform float alpha_fade : hint_range(0.0, 1.0) = 1.0;
 
 float hd2d_hash(vec2 p) {
 	vec3 h = fract(p.xyx * vec3(0.1031, 0.1030, 0.0973));
@@ -43,18 +44,6 @@ float hd2d_wash(vec2 p) {
 		mix(hd2d_hash(c + vec2(0.0, 1.0)), hd2d_hash(c + vec2(1.0, 1.0)), t.x),
 		t.y
 	);
-}
-
-float bayer4x4(vec2 screen_px) {
-	ivec2 p = ivec2(mod(screen_px, 4.0));
-	int idx = p.y * 4 + p.x;
-	int m[16] = int[](
-		0, 8, 2, 10,
-		12, 4, 14, 6,
-		3, 11, 1, 9,
-		15, 7, 13, 5
-	);
-	return (float(m[idx]) + 0.5) / 16.0;
 }
 
 void vertex() {
@@ -90,9 +79,6 @@ void fragment() {
 	if (UV.y > uv_clip_y_max) {
 		discard;
 	}
-	if (alpha_fade < 0.99 && alpha_fade < bayer4x4(floor(FRAGCOORD.xy))) {
-		discard;
-	}
 
 	vec2 q_uv = mix(uv, (floor(v_px) + 0.5) / res, 0.28 * (1.0 - smoothstep(0.38, 1.0, fw_max)));
 	vec4 tex = textureGrad(foliage_tex, q_uv, du, dv);
@@ -118,11 +104,12 @@ void fragment() {
 		float holes = hd2d_wash(UV * vec2(31.0, 37.0) + vec2(phase_offset * 1.8, 0.0));
 		gaps = smoothstep(0.71, 0.88, holes + (clump - 0.5) * 0.42) * crown;
 	}
+	if (tex.a * albedo_tint.a * (1.0 - gaps) < cut) {
+		discard;
+	}
 
 	ALBEDO = rgb;
 	BACKLIGHT = ALBEDO * backlight_strength;
-	ALPHA = tex.a * albedo_tint.a * (1.0 - gaps);
-	ALPHA_SCISSOR_THRESHOLD = cut;
 	ROUGHNESS = 0.94;
 	METALLIC = 0.0;
 }

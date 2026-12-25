@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hd2d-art-pipeline"
-version = "1.0.0"
-description = "Open-source HD-2D game art production rules, deterministic post-processing, normal baking, Blender mannequin guides, video-to-sprite compilation, 3D GLB optimization, and QA Agent Skill."
+version = "2.0.0"
+description = "Open-source HD-2D game art production rules, world craft specs, deterministic post-processing, offline replay, normal baking, Blender mannequin guides, video-to-sprite compilation, 3D GLB optimization, Godot 4 shaders, and QA Agent Skill."
 readme = "README.md"
 license = "LicenseRef-MITNC-1.0"
 license-files = ["LICENSE"]

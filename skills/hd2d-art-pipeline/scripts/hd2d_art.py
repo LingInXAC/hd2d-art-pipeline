@@ -21,6 +21,7 @@ SUBCOMMANDS: dict[str, tuple[str, Path, str]] = {
     "cutout": ("python", SCRIPTS_DIR / "core" / "sprite_sheets.py", "Chroma-green/twilight-purple/white cutout & 2K grid split"),
     "cutout-white": ("python", SCRIPTS_DIR / "core" / "cutout_clean.py", "White-background flood-fill cutout & halo decontamination"),
     "keyframes": ("python", SCRIPTS_DIR / "static_keyframes.py", "2K static keyframe split, B2 despill, OKLab lock, freeze & audit"),
+    "replay": ("python", SCRIPTS_DIR / "replay_workflow.py", "Offline SHA-256 checkpoint replay & single-cell sprite sheet patcher"),
     "normals": ("python", SCRIPTS_DIR / "bake_normals_v2.py", "V2 per-cell volumetric soft normal map baker (Alpha 128..248)"),
     "mask": ("python", SCRIPTS_DIR / "bake_modular_mask.py", "Modular character RGBA8 / 2-channel LA8 depth mask baker"),
     "head-offsets": ("python", SCRIPTS_DIR / "extract_head_offsets.py", "Per-frame headwear [dx, dy] anchor offset extractor"),
